@@ -1,14 +1,7 @@
 /**
- * Demo mode: a fully client-side simulation. It feeds scripted, looping, SIMULATED
- * NormalizedEvents (provider 'demo', simulated: true) into the same OfficeEngine used by
- * the local service, so the office behaves exactly like it does with real Claude Code hooks.
- *
- * Exactly three main agents (Frontend Developer, Backend Developer, QA Tester). The backend
- * occasionally spawns an "Explore" subagent, QA occasionally hits a tool failure and, rarely,
- * an agent's turn fails (turn.error) and recovers on its next prompt.
- *
- * Time is virtual: step(ms) advances the simulation deterministically (used by tests);
- * start() drives step() from a 500ms wall-clock interval.
+ * Kapinha office — 6 agentes fixos:
+ *   Alfredo (Manager), Gustavo (Rotina e Metas), Professor Bernardo (Escola),
+ *   Luís (Mercado), Rita (Candidaturas), David (Vinted).
  */
 import { OfficeEngine, type EngineChange, type EngineOptions } from '../../shared/engine.ts';
 import type { ActivityEntry, AgentSnapshot, NormalizedEvent, OfficeSnapshot } from '../../shared/protocol.ts';
@@ -21,82 +14,106 @@ export interface DemoSink {
 }
 
 export interface DemoOptions {
-  /** Receives every engine change (normally the zustand store). Optional for tests. */
   sink?: DemoSink;
-  /** PRNG seed; the same seed always produces the same story. */
   seed?: number;
-  /** Virtual clock origin (epoch ms). Defaults to Date.now(). */
   startTime?: number;
-  /** Wall-clock tick period used by start(). */
   tickMs?: number;
 }
 
-/** Snappier timings than the real service so the demo feels alive. */
 export const DEMO_ENGINE_OPTIONS: Partial<EngineOptions> = {
-  doneToAvailableMs: 6_000,
+  doneToAvailableMs: 14_000,
   subagentDoneLingerMs: 4_000,
   subagentRemoveMs: 4_000,
   sessionRemoveMs: 60_000,
-  // The demo never goes silent on purpose, so never flag agents as "unknown".
   staleWorkingMs: 24 * 60 * 60_000,
-  // A long-frozen tab jumps the clock forward (pause()); the story must resume, not reset.
   inactiveRemoveMs: 0,
   toolErrorBadgeMs: 5_000,
 };
 
 interface DemoProfile {
-  id: 'frontend' | 'backend' | 'qa';
+  id: 'alfredo' | 'gustavo' | 'bernardo' | 'luis' | 'rita' | 'david';
   sessionId: string;
   agentName: string;
   agentRole: string;
   projectName: string;
   model: string;
   tasks: string[];
-  /** Weighted tool pool for regular steps. */
   tools: string[];
   permissionTools: string[];
 }
 
 export const DEMO_PROFILES: readonly DemoProfile[] = [
   {
-    id: 'frontend',
-    sessionId: 'demo-frontend',
-    agentName: 'Frontend Developer',
-    agentRole: 'React · UI',
-    projectName: 'demo-shop',
-    model: 'demo-model',
-    tasks: ['Build checkout page', 'Polish product grid', 'Fix cart badge overflow', 'Add dark mode toggle', 'Refactor header navigation'],
-    tools: ['Read', 'Read', 'Edit', 'Edit', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'],
-    permissionTools: ['Bash', 'Write'],
+    id: 'alfredo',
+    sessionId: 'demo-alfredo',
+    agentName: 'Alfredo',
+    agentRole: 'Manager · mão direita',
+    projectName: 'escritorio-kapinha',
+    model: 'kapinha',
+    tasks: ['Dividir meta mensal pelos agentes', 'Preparar Relatório do dia', 'Atualizar Fila de trabalho', 'Rever prioridades (dinheiro → escola → resto)', 'Confirmar ações pendentes com Kapinha'],
+    tools: ['Read', 'Edit', 'Write', 'Grep', 'Bash'],
+    permissionTools: ['Write', 'Bash'],
   },
   {
-    id: 'backend',
-    sessionId: 'demo-backend',
-    agentName: 'Backend Developer',
-    agentRole: 'Node · API',
-    projectName: 'demo-api',
-    model: 'demo-model',
-    tasks: ['Add /orders endpoint', 'Optimize product search query', 'Add rate limiting middleware', 'Write invoices migration', 'Harden webhook signature check'],
-    tools: ['Read', 'Read', 'Edit', 'Edit', 'Bash', 'Grep', 'Grep', 'WebSearch'],
-    permissionTools: ['Bash', 'WebSearch'],
+    id: 'gustavo',
+    sessionId: 'demo-gustavo',
+    agentName: 'Gustavo',
+    agentRole: 'Rotina e Metas',
+    projectName: 'escritorio-kapinha',
+    model: 'kapinha',
+    tasks: ['Gerar Plano de Hoje (checklist)', 'Encaixar blocos de estudo e Vinted', 'Marcar horas livres (sem aulas)', 'Rever meta do mês 300€', 'Preparar rotina de amanhã'],
+    tools: ['Read', 'Edit', 'Write', 'Grep'],
+    permissionTools: ['Write'],
   },
   {
-    id: 'qa',
-    sessionId: 'demo-qa',
-    agentName: 'QA Tester',
-    agentRole: 'Testing · QA',
-    projectName: 'demo-shop',
-    model: 'demo-model',
-    tasks: ['Run e2e suite', 'Write checkout tests', 'Verify /orders contract', 'Triage flaky login test', 'Check accessibility of forms'],
-    tools: ['Bash', 'Bash', 'Read', 'Read', 'Grep', 'Glob', 'Write', 'Edit'],
-    permissionTools: ['Bash'],
+    id: 'bernardo',
+    sessionId: 'demo-bernardo',
+    agentName: 'Professor Bernardo',
+    agentRole: 'Escola',
+    projectName: 'escritorio-kapinha',
+    model: 'kapinha',
+    tasks: ['Avançar trabalho Marketing e IA (entrega terça)', 'Organizar prazos da semana', 'Plano de estudo fora das aulas', 'Listar entregas do Google Classroom', 'Relembrar matérias da semana'],
+    tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob'],
+    permissionTools: ['Write'],
+  },
+  {
+    id: 'luis',
+    sessionId: 'demo-luis',
+    agentName: 'Luís',
+    agentRole: 'Mercado · analyst',
+    projectName: 'escritorio-kapinha',
+    model: 'kapinha',
+    tasks: ['Resumo de mercado (BTC, NVDA, ouro)', 'Notícias a observar (sem buy/sell)', 'Marcar níveis e datas relevantes', 'Separar hype de factos', 'Preparar briefing para Alfredo'],
+    tools: ['Read', 'WebSearch', 'Grep', 'Write'],
+    permissionTools: ['WebSearch'],
+  },
+  {
+    id: 'rita',
+    sessionId: 'demo-rita',
+    agentName: 'Rita',
+    agentRole: 'Candidaturas · CV',
+    projectName: 'escritorio-kapinha',
+    model: 'kapinha',
+    tasks: ['Preparar mensagem de candidatura', 'Adaptar CV a loja de retalho', 'Lista de lojas em Lisboa', 'Rascunho de follow-up', 'Aguardar autorização do Kapinha para enviar'],
+    tools: ['Read', 'Edit', 'Write', 'Grep'],
+    permissionTools: ['Write'],
+  },
+  {
+    id: 'david',
+    sessionId: 'demo-david',
+    agentName: 'David',
+    agentRole: 'Vinted',
+    projectName: 'escritorio-kapinha',
+    model: 'kapinha',
+    tasks: ['Calcular custo real (artigo+envio+taxas+IVA)', 'Atualizar stock e margem', 'Listar artigos a publicar', 'Ver vendas da semana', 'Sinalizar quando falta stock (sem inventar números)'],
+    tools: ['Read', 'Edit', 'Write', 'Bash', 'Grep'],
+    permissionTools: ['Write', 'Bash'],
   },
 ];
 
-const EXPLORE_TASKS = ['Map the orders module', 'Find payment webhooks', 'Survey auth middleware', 'Locate pricing rules'];
+const EXPLORE_TASKS = ['Mapear notícias do dia', 'Separar fontes fiáveis', 'Listar riscos de hype'];
 const TURN_ERROR_KINDS = ['api_error', 'rate_limit', 'overloaded'];
 
-/** Typical duration range (ms) of each fictional tool call. */
 const TOOL_DURATION: Record<string, [number, number]> = {
   Read: [400, 1200],
   Edit: [800, 2000],
@@ -107,7 +124,6 @@ const TOOL_DURATION: Record<string, [number, number]> = {
   WebSearch: [2000, 4000],
 };
 
-/** Mulberry32: tiny, fast, seedable PRNG. */
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -125,7 +141,6 @@ interface Scheduled {
   run: () => void;
 }
 
-/** Builds a sequence of actions at increasing virtual times. */
 class Timeline {
   constructor(public t: number, private readonly push: (at: number, run: () => void) => void) {}
   wait(ms: number): this {
@@ -138,9 +153,7 @@ class Timeline {
   }
 }
 
-/** Max virtual time processed per engine tick, so time-based transitions stay accurate. */
 const SLICE_MS = 500;
-/** A wall-clock gap larger than this (hidden tab, sleep) pauses the story instead of replaying it. */
 const MAX_CATCH_UP_MS = 2_000;
 
 export class DemoSimulator {
@@ -176,12 +189,10 @@ export class DemoSimulator {
     this.bootstrap();
   }
 
-  /** Current virtual time (epoch ms). */
   get now(): number {
     return this.clock;
   }
 
-  /** Drive the simulation from the wall clock. Agents appear within ~0.5s. */
   start(): void {
     if (this.interval) return;
     this.lastWall = Date.now();
@@ -189,9 +200,6 @@ export class DemoSimulator {
       const wall = Date.now();
       const delta = wall - this.lastWall;
       this.lastWall = wall;
-      // Advance by the real elapsed time so the virtual clock stays aligned with Date.now()
-      // (the UI compares engine timestamps such as toolErrorUntil with wall time). Only a
-      // large gap (hidden tab, sleep) is skipped instead of replayed.
       if (delta > MAX_CATCH_UP_MS) {
         this.pause(delta - this.tickMs);
         this.step(this.tickMs);
@@ -201,13 +209,11 @@ export class DemoSimulator {
     }, this.tickMs);
   }
 
-  /** Stop the wall-clock driver (the story can be resumed with start()). */
   stop(): void {
     if (this.interval) clearInterval(this.interval);
     this.interval = null;
   }
 
-  /** Stop and detach from the sink for good. */
   dispose(): void {
     this.stop();
     this.unsubscribe?.();
@@ -219,7 +225,6 @@ export class DemoSimulator {
     return this.interval !== null;
   }
 
-  /** Advance virtual time by `ms`, running every scheduled action and engine tick in order. */
   step(ms: number): void {
     const target = this.clock + Math.max(0, ms);
     while (this.clock < target) {
@@ -235,7 +240,6 @@ export class DemoSimulator {
       this.engine.tick(this.clock);
     }
     if (ms <= 0) {
-      // step(0): flush actions due exactly now.
       for (let next = this.peek(); next && next.at <= this.clock; next = this.peek()) {
         this.queue.shift();
         next.run();
@@ -243,14 +247,11 @@ export class DemoSimulator {
     }
   }
 
-  /** Shift the whole story forward without generating events (hidden tab catch-up). */
   private pause(ms: number): void {
     if (ms <= 0) return;
     this.clock += ms;
     for (const s of this.queue) s.at += ms;
   }
-
-  /* ------------------------------ scripting ------------------------------- */
 
   private peek(): Scheduled | undefined {
     return this.queue[0];
@@ -258,7 +259,6 @@ export class DemoSimulator {
 
   private schedule = (at: number, run: () => void): void => {
     const item: Scheduled = { at, seq: this.seq++, run };
-    // Keep the queue sorted by (at, seq); it is small (tens of items).
     let i = this.queue.length;
     while (i > 0 && (this.queue[i - 1].at > at || (this.queue[i - 1].at === at && this.queue[i - 1].seq > item.seq))) i--;
     this.queue.splice(i, 0, item);
@@ -286,7 +286,6 @@ export class DemoSimulator {
       projectName: p.projectName,
       projectPath: `~/projects/${p.projectName}`,
       simulated: true,
-      // Name/role overrides apply to the main agent only; subagents get engine-picked names.
       ...(sub ? {} : { agentName: p.agentName, agentRole: p.agentRole, model: p.model }),
       ...extra,
     };
@@ -309,7 +308,6 @@ export class DemoSimulator {
     tl.do(() => this.emit(p, 'tool.end', { toolName: tool, toolUseId, agentId }));
   }
 
-  /** One full turn for an agent, ending with the scheduling of the next one. */
   private planCycle(p: DemoProfile): void {
     const tl = new Timeline(this.clock, this.schedule);
     const previous = this.lastTask.get(p.id);
@@ -322,8 +320,8 @@ export class DemoSimulator {
 
     const steps = this.int(4, 7);
     const permissionAt = this.rand() < 0.5 ? this.int(1, steps - 1) : -1;
-    let subagentAt = p.id === 'backend' && this.rand() < 0.5 ? this.int(1, steps - 1) : -1;
-    let failureAt = p.id === 'qa' && this.rand() < 0.45 ? this.int(1, steps - 1) : -1;
+    let subagentAt = p.id === 'luis' && this.rand() < 0.35 ? this.int(1, steps - 1) : -1;
+    let failureAt = p.id === 'rita' && this.rand() < 0.25 ? this.int(1, steps - 1) : -1;
     if (subagentAt === permissionAt) subagentAt = -1;
     if (failureAt === permissionAt) failureAt = -1;
 
@@ -351,8 +349,6 @@ export class DemoSimulator {
         this.toolCall(tl, p, 'Read');
         tl.wait(this.range(300, 900));
         this.toolCall(tl, p, 'Edit');
-        tl.wait(this.range(300, 900));
-        this.toolCall(tl, p, 'Bash');
       } else {
         this.toolCall(tl, p, this.pick(p.tools));
       }
@@ -360,7 +356,7 @@ export class DemoSimulator {
 
     tl.wait(this.range(400, 1000));
     let rest: number;
-    if (this.rand() < 0.07) {
+    if (this.rand() < 0.05) {
       const errorKind = this.pick(TURN_ERROR_KINDS);
       tl.do(() => this.emit(p, 'turn.error', { errorKind }));
       rest = this.range(5000, 9000);
