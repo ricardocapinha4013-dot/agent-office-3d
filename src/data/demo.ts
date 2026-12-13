@@ -1,7 +1,7 @@
 /**
  * Kapinha office — 6 agentes fixos:
  *   Alfredo (Manager), Gustavo (Rotina e Metas), Professor Bernardo (Escola),
- *   Luís (Mercado), Rita (Candidaturas), David (Vinted).
+ *   Senhor Pedro (Mercado), Marta (Candidaturas), Vitin (Vinted).
  */
 import { OfficeEngine, type EngineChange, type EngineOptions } from '../../shared/engine.ts';
 import type { ActivityEntry, AgentSnapshot, NormalizedEvent, OfficeSnapshot } from '../../shared/protocol.ts';
@@ -31,7 +31,7 @@ export const DEMO_ENGINE_OPTIONS: Partial<EngineOptions> = {
 };
 
 interface DemoProfile {
-  id: 'alfredo' | 'gustavo' | 'bernardo' | 'luis' | 'rita' | 'david';
+  id: 'alfredo' | 'gustavo' | 'bernardo' | 'pedro' | 'marta' | 'vitin';
   sessionId: string;
   agentName: string;
   agentRole: string;
@@ -77,9 +77,9 @@ export const DEMO_PROFILES: readonly DemoProfile[] = [
     permissionTools: ['Write'],
   },
   {
-    id: 'luis',
-    sessionId: 'demo-luis',
-    agentName: 'Luís',
+    id: 'pedro',
+    sessionId: 'demo-pedro',
+    agentName: 'Senhor Pedro',
     agentRole: 'Mercado · analyst',
     projectName: 'escritorio-kapinha',
     model: 'kapinha',
@@ -88,9 +88,9 @@ export const DEMO_PROFILES: readonly DemoProfile[] = [
     permissionTools: ['WebSearch'],
   },
   {
-    id: 'rita',
-    sessionId: 'demo-rita',
-    agentName: 'Rita',
+    id: 'marta',
+    sessionId: 'demo-marta',
+    agentName: 'Marta',
     agentRole: 'Candidaturas · CV',
     projectName: 'escritorio-kapinha',
     model: 'kapinha',
@@ -99,9 +99,9 @@ export const DEMO_PROFILES: readonly DemoProfile[] = [
     permissionTools: ['Write'],
   },
   {
-    id: 'david',
-    sessionId: 'demo-david',
-    agentName: 'David',
+    id: 'vitin',
+    sessionId: 'demo-vitin',
+    agentName: 'Vitin',
     agentRole: 'Vinted',
     projectName: 'escritorio-kapinha',
     model: 'kapinha',
@@ -260,7 +260,7 @@ export class DemoSimulator {
   private schedule = (at: number, run: () => void): void => {
     const item: Scheduled = { at, seq: this.seq++, run };
     let i = this.queue.length;
-    while (i > 0 && (this.queue[i - 1].at > at || (this.queue[i - 1].at === at && this.queue[i - 1].seq > item.seq))) i--;
+    while (i > 0 && (this.queue[i - 1].at > at || (this.queue[i - 1].seq > item.seq))) i--;
     this.queue.splice(i, 0, item);
   };
 
@@ -320,8 +320,8 @@ export class DemoSimulator {
 
     const steps = this.int(4, 7);
     const permissionAt = this.rand() < 0.5 ? this.int(1, steps - 1) : -1;
-    let subagentAt = p.id === 'luis' && this.rand() < 0.35 ? this.int(1, steps - 1) : -1;
-    let failureAt = p.id === 'rita' && this.rand() < 0.25 ? this.int(1, steps - 1) : -1;
+    let subagentAt = p.id === 'pedro' && this.rand() < 0.35 ? this.int(1, steps - 1) : -1;
+    let failureAt = p.id === 'marta' && this.rand() < 0.25 ? this.int(1, steps - 1) : -1;
     if (subagentAt === permissionAt) subagentAt = -1;
     if (failureAt === permissionAt) failureAt = -1;
 
