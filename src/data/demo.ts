@@ -1,5 +1,5 @@
 /**
- * Kapinha office — 6 agentes fixos:
+ * Kapinha office — 6 agentes. Em repouso até haver tarefa real (sem ciclo automático):
  *   Alfredo (Manager), Gustavo (Rotina e Metas), Professor Bernardo (Escola),
  *   Senhor Pedro (Mercado), Marta (Candidaturas), Vitin (Vinted).
  */
@@ -260,7 +260,7 @@ export class DemoSimulator {
   private schedule = (at: number, run: () => void): void => {
     const item: Scheduled = { at, seq: this.seq++, run };
     let i = this.queue.length;
-    while (i > 0 && (this.queue[i - 1].at > at || (this.queue[i - 1].seq > item.seq))) i--;
+    while (i > 0 && (this.queue[i - 1].at > at || (this.queue[i - 1].at === at && this.queue[i - 1].seq > item.seq))) i--;
     this.queue.splice(i, 0, item);
   };
 
@@ -293,11 +293,18 @@ export class DemoSimulator {
   }
 
   private bootstrap(): void {
+    // Em repouso: só entram no escritório. NÃO arrancam tarefas sozinhos.
     DEMO_PROFILES.forEach((p, i) => {
-      const tl = new Timeline(this.clock + 50 + i * 200, this.schedule);
+      const tl = new Timeline(this.clock + 50 + i * 180, this.schedule);
       tl.do(() => this.emit(p, 'session.start', { reason: 'startup' }));
-      tl.wait(this.range(500, 2200)).do(() => this.planCycle(p));
     });
+  }
+
+  /** Arranca um ciclo de trabalho para um agente (quando há tarefa real do Kapinha). */
+  startWork(agentId: DemoProfile['id']): void {
+    const p = DEMO_PROFILES.find((x) => x.id === agentId);
+    if (!p) return;
+    this.planCycle(p);
   }
 
   private toolCall(tl: Timeline, p: DemoProfile, tool: string, agentId?: string): void {
@@ -365,7 +372,7 @@ export class DemoSimulator {
       tl.wait(150).do(() => this.emit(p, 'turn.stop'));
       rest = this.range(7000, 14000);
     }
-    tl.wait(rest).do(() => this.planCycle(p));
+    // NÃO volta a planCycle sozinho — fica em repouso até nova ordem
   }
 
   private spawnExplore(tl: Timeline, p: DemoProfile): void {
