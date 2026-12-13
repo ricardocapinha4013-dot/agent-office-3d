@@ -1,8 +1,9 @@
 /**
- * Minimal hash router (GitHub Pages friendly, no server rewrites needed).
- *   #/office            -> 3D office app (live mode locally, demo mode on GitHub Pages)
- *   #/office?demo=1     -> 3D office app forced into demo mode
- *   anything else       -> landing page; "#features" style hashes scroll to the section id
+ * Path router (Vercel SPA rewrites send all routes to index.html).
+ *   /office           -> 3D office
+ *   /office?demo=1    -> force demo mode
+ *   /                 -> landing
+ * Redirects legacy #/office to /office.
  */
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { translate } from './i18n/index.ts';
@@ -19,52 +20,80 @@ export interface Route {
 
 export const IS_PAGES_BUILD = __DEPLOY_TARGET__ === 'pages';
 
-export function parseHash(hash: string): Route {
-  const h = hash.replace(/^#/, '');
-  if (h.startsWith('/office')) {
-    const query = h.split('?')[1] ?? '';
-    const params = new URLSearchParams(query);
+export function parseLocation(pathname: string, search: string, hash: string): Route {
+  const path = pathname.replace(/\/+$/, '') || '/';
+  const hashBody = hash.replace(/^#/, '');
+  if (hashBody.startsWith('/office') || hashBody.startsWith('office')) {
+    const q = hashBody.includes('?') ? hashBody.split('?')[1] : search.replace(/^\?/, '');
+    const params = new URLSearchParams(q);
     const forcedDemo = params.get('demo') === '1' || params.get('mode') === 'demo';
     return { name: 'office', mode: IS_PAGES_BUILD || forcedDemo ? 'demo' : 'live', anchor: null };
   }
-  const anchor = h.replace(/^\//, '');
-  return { name: 'landing', mode: 'demo', anchor: anchor || null };
+  if (path === '/office' || path.endsWith('/office')) {
+    const params = new URLSearchParams(search.replace(/^\?/, ''));
+    const forcedDemo = params.get('demo') === '1' || params.get('mode') === 'demo';
+    return { name: 'office', mode: IS_PAGES_BUILD || forcedDemo ? 'demo' : 'live', anchor: null };
+  }
+  const anchor = hashBody && !hashBody.startsWith('/') ? hashBody : null;
+  return { name: 'landing', mode: 'demo', anchor };
 }
 
-/** Navigate helpers used across the app. */
+export function parseHash(hash: string): Route {
+  return parseLocation('/', '', hash);
+}
+
 export function goToOffice(mode: DataMode = IS_PAGES_BUILD ? 'demo' : 'live'): void {
-  window.location.hash = mode === 'demo' ? '#/office?demo=1' : '#/office';
+  const url = mode === 'demo' ? '/office?demo=1' : '/office';
+  window.history.pushState({}, '', url);
+  window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
 export function goToLanding(anchor?: string): void {
-  window.location.hash = anchor ? `#${anchor}` : '#/';
+  const url = anchor ? `/#${anchor}` : '/';
+  window.history.pushState({}, '', url);
+  window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
 function Splash() {
-  // Rendered before the lazy chunks, so read the locale straight from the store.
   const locale = useOfficeStore((s) => s.settings.locale);
   return (
     <div className="grid h-dvh place-items-center bg-ink-950 font-mono text-sm text-ink-300">
       <span>
-        <span className="text-brand">&gt;</span> {translate(locale, 'app.splash.loading')}<span className="animate-pulse">_</span>
+        <span className="text-brand">&gt;</span> {translate(locale, 'app.splash.loading')}
+        <span className="animate-pulse">_</span>
       </span>
     </div>
   );
 }
 
 export function Router() {
-  const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
+  const [route, setRoute] = useState<Route>(() =>
+    parseLocation(window.location.pathname, window.location.search, window.location.hash),
+  );
 
   useEffect(() => {
-    const onHash = () => setRoute(parseHash(window.location.hash));
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    const h = window.location.hash.replace(/^#/, '');
+    if (h.startsWith('/office') || h.startsWith('office')) {
+      const q = h.includes('?') ? h.slice(h.indexOf('?')) : '';
+      window.history.replaceState({}, '', `/office${q}`);
+      setRoute(parseLocation('/office', q, ''));
+    }
+  }, []);
+
+  useEffect(() => {
+    const onChange = () =>
+      setRoute(parseLocation(window.location.pathname, window.location.search, window.location.hash));
+    window.addEventListener('popstate', onChange);
+    window.addEventListener('hashchange', onChange);
+    return () => {
+      window.removeEventListener('popstate', onChange);
+      window.removeEventListener('hashchange', onChange);
+    };
   }, []);
 
   useEffect(() => {
     if (route.name === 'landing' && route.anchor) {
-      const el = document.getElementById(route.anchor);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      document.getElementById(route.anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else if (route.name === 'landing') {
       window.scrollTo({ top: 0 });
     }
