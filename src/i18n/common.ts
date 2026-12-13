@@ -1,6 +1,5 @@
 import type { Messages } from './index.ts';
 
-/** Shared keys: agent states (used by the 3D scene, sidebar and panels). */
 export const commonMessages: Messages = {
   en: {
     'state.available': 'Available',
@@ -15,15 +14,15 @@ export const commonMessages: Messages = {
     'brand.slogan': 'Your AI agents. Your virtual office.',
   },
   'pt-BR': {
-    'state.available': 'Disponível',
-    'state.working': 'Trabalhando',
-    'state.waiting': 'Aguardando',
-    'state.done': 'Finalizado',
-    'state.error': 'Erro',
-    'state.disconnected': 'Desconectado',
-    'state.unknown': 'Desconhecido',
-    'demo.badge': 'MODO DEMONSTRAÇÃO — DADOS SIMULADOS',
-    'brand.name': 'Agent Office 3D',
-    'brand.slogan': 'Your AI agents. Your virtual office.',
+    'state.available': 'pronto',
+    'state.working': 'a trabalhar',
+    'state.waiting': 'à espera de mim',
+    'state.done': 'a reportar',
+    'state.error': 'erro',
+    'state.disconnected': 'desligado',
+    'state.unknown': 'desconhecido',
+    'demo.badge': 'ESCRITÓRIO KAPINHA — EQUIPA EM DEMO',
+    'brand.name': 'Escritório Kapinha',
+    'brand.slogan': 'A tua equipa. O teu escritório 3D.',
   },
 };
