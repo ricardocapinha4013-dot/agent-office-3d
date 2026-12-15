@@ -62,7 +62,7 @@ describe('i18n (app dictionary)', () => {
 describe('activityText', () => {
   it('renders templates with tool params', () => {
     expect(activityText(tEn, lookup, { kind: 'tool.start', messageKey: 'activity.tool.start', params: { tool: 'Read' } })).toBe('Using Read');
-    expect(activityText(tPt, lookup, { kind: 'tool.start', messageKey: 'activity.tool.start', params: { tool: 'Read' } })).toBe('Usando Read');
+    expect(activityText(tPt, lookup, { kind: 'tool.start', messageKey: 'activity.tool.start', params: { tool: 'Read' } })).toBe('A usar Read');
   });
 
   it('appends optional detail / type / reason without leaking placeholders', () => {
@@ -89,14 +89,14 @@ describe('activityText', () => {
   it('handles interrupts, notifications and unknown keys', () => {
     expect(
       activityText(tEn, lookup, { kind: 'tool.error', messageKey: 'activity.tool.error', params: { tool: 'Bash', reason: 'interrupt' } }),
-    ).toBe('Bash interrupted by the user');
+    ).toBe('Bash interrupted');
     expect(
       activityText(tEn, lookup, { kind: 'notification', messageKey: 'activity.notification', params: { type: 'permission_prompt' } }),
-    ).toBe('Needs your permission');
+    ).toBe('Needs permission');
     expect(activityText(tEn, lookup, { kind: 'notification', messageKey: 'activity.notification', params: { type: 'custom_x' } })).toBe(
       'Notification: custom_x',
     );
-    expect(activityText(tEn, lookup, { kind: 'permission.request', messageKey: 'activity.permission.request' })).toBe('Asking for permission');
+    expect(activityText(tEn, lookup, { kind: 'permission.request', messageKey: 'activity.permission.request' })).toBe('Asking permission');
     expect(activityText(tEn, lookup, { kind: 'compact', messageKey: 'activity.future.kind' })).toBe('Event: compact');
   });
 });
@@ -116,10 +116,10 @@ describe('format helpers', () => {
   });
 
   it('labels reasons with raw fallback', () => {
-    expect(reasonLabel(tEn, lookup, 'tool.start')).toBe('running a tool');
+    expect(reasonLabel(tEn, lookup, 'tool.start')).toBe('tool');
     expect(reasonLabel(tEn, lookup, 'brand.new')).toBe('brand.new');
     expect(reasonLabel(tEn, lookup, undefined)).toBeNull();
-    expect(labelFor(tPt, lookup, 'errorKind', 'rate_limit')).toBe('limite de requisições');
+    expect(labelFor(tPt, lookup, 'errorKind', 'rate_limit')).toBe('rate limit');
     expect(labelFor(tPt, lookup, 'errorKind', 'weird')).toBe('weird');
   });
 });

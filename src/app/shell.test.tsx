@@ -110,7 +110,7 @@ describe('DetailPanel', () => {
     render(<DetailPanel onClose={() => {}} />);
     expect(container.textContent).not.toContain('showing last known state');
     act(() => useOfficeStore.getState().setConnection({ status: 'reconnecting' }));
-    expect(container.textContent).toContain('Offline — showing last known state');
+    expect(container.textContent).toContain('Offline — last known state');
   });
 });
 
@@ -153,7 +153,7 @@ describe('Sidebar', () => {
     render(<Sidebar mode="live" open docked onClose={() => {}} />);
     expect(container.textContent).not.toContain('showing last known state');
     act(() => useOfficeStore.getState().setConnection({ status: 'offline' }));
-    expect(container.textContent).toContain('Offline — showing last known state');
+    expect(container.textContent).toContain('Offline — last known state');
     // The agents are still listed (non-blocking).
     expect(container.textContent).toContain('Ada');
     act(() => useOfficeStore.getState().setConnection({ status: 'open' }));
