@@ -78,7 +78,10 @@ export function useReducedMotion(): boolean {
 
 /** Animations enabled (setting on and no reduced-motion preference). Safe to call per frame. */
 export function animationsOn(): boolean {
-  return useOfficeStore.getState().settings.animations && !reduced;
+  // A animação do escritório segue a definição do site. A preferência do sistema
+  // ("reduzir animações") não desliga o movimento: sem isto, os bonecos teletransportam-se.
+  void reduced;
+  return useOfficeStore.getState().settings.animations;
 }
 
 /** Global animation speed multiplier (0.5 .. 2). Safe to call per frame. */
