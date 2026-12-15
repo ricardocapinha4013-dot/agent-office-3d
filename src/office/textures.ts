@@ -450,7 +450,7 @@ export function glyphTexture(glyph: string): THREE.CanvasTexture {
 
 /* ------------------------------- Wall decor ------------------------------- */
 
-/** "Agent Office 3D" logo panel: brand green on a dark panel. */
+/** "Escritório Kapinha" logo panel: brand green on a dark panel. */
 export function logoTexture(): THREE.CanvasTexture {
   return canvasTexture(
     'logo',
@@ -469,15 +469,15 @@ export function logoTexture(): THREE.CanvasTexture {
       ctx.font = `700 128px ${MONO}`;
       ctx.fillStyle = BRAND;
       ctx.fillText('>', 70, h / 2 - 34);
-      ctx.font = `700 120px ${SANS}`;
+      ctx.font = `700 96px ${SANS}`;
       ctx.fillStyle = BRAND;
-      ctx.fillText('Agent Office', 180, h / 2 - 34);
-      const tw = ctx.measureText('Agent Office').width;
+      ctx.fillText('Escritório', 180, h / 2 - 34);
+      const tw = ctx.measureText('Escritório').width;
       ctx.fillStyle = '#e7eae7';
-      ctx.fillText(' 3D', 180 + tw, h / 2 - 34);
+      ctx.fillText(' Kapinha', 180 + tw, h / 2 - 34);
       ctx.font = `500 40px ${MONO}`;
       ctx.fillStyle = '#9aa29a';
-      ctx.fillText('your ai agents · your virtual office', 184, h / 2 + 82);
+      ctx.fillText('a tua equipa · o teu escritório 3D', 184, h / 2 + 82);
       // blinking-cursor block (static)
       ctx.fillStyle = BRAND;
       ctx.fillRect(w - 140, h / 2 + 64, 42, 40);

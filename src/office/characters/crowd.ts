@@ -1,7 +1,19 @@
 /**
- * Crowd simulation for Kapinha office.
- * Alfredo (manager) stays in the meeting room.
- * working -> desk; done -> report to Alfredo; available -> wander (sofa, ping-pong, coffee, window).
+ * Crowd simulation: decides where every character goes and how it moves.
+ *
+ * Pure TypeScript (no three.js / React) so it can be unit-tested. The renderer reads the
+ * public fields of each AgentSim every frame. One Crowd instance lives per OfficeCanvas and
+ * survives store updates: sims are keyed by agent.key and never re-created on upsert.
+ *
+ * Behaviour summary (by engine state):
+ *   working      -> walk to own desk chair, sit, type (no desk: overflow seat with a laptop)
+ *   waiting      -> stand beside own desk, tapping a foot
+ *   done         -> celebrate beside the desk (~3 s), then sit back and relax
+ *   error        -> sit at the desk, slumped
+ *   unknown      -> stand beside the desk, puzzled
+ *   available    -> wander between points of interest (sofa, coffee, window, ...)
+ *   disconnected -> walk to the exit area near the door, fade to a grey ghost
+ *   (removed)    -> walk out through the door and fade away
  */
 import type { AgentState } from '../../../shared/protocol.ts';
 import { DESKS, DOOR, EXIT_SPOTS, PLACES, POIS, POI_BY_ID, PING_PONG_POIS, yawDir, type Poi, type PoiActivity, type Vec2 } from '../layout.ts';
@@ -10,18 +22,34 @@ import type { NavGrid } from '../nav/grid.ts';
 import { angleDelta, approach, clamp, hashString, mulberry32, pickWeighted, randRange } from '../util/random.ts';
 
 export type Activity =
-  | 'idle' | 'type' | 'laptop' | 'tap' | 'celebrate' | 'slump' | 'relax' | 'mug' | 'drink' | 'look' | 'read' | 'play' | 'puzzled';
+  | 'idle'
+  | 'type'
+  | 'laptop'
+  | 'tap'
+  | 'celebrate'
+  | 'slump'
+  | 'relax'
+  | 'mug'
+  | 'drink'
+  | 'look'
+  | 'read'
+  | 'play'
+  | 'puzzled';
 
 export type Phase = 'entering' | 'rising' | 'walking' | 'settling' | 'idle' | 'exiting' | 'gone';
 
 export interface Spot {
+  /** Identity of the place (same id = same physical spot). */
   id: string;
+  /** Walkable approach point. */
   x: number;
   z: number;
   yaw: number;
   seat: { x: number; z: number; y: number } | null;
   activity: Activity;
+  /** Reservation token (POIs / exit spots) or null. */
   res: string | null;
+  /** Wander dwell range (seconds) for POIs. */
   dwell?: [number, number];
 }
 
@@ -37,6 +65,7 @@ const TURN_RATE = 9;
 const SIT_TIME = 0.45;
 const SEPARATION = 0.6;
 const CELEBRATE_SECONDS = 3.2;
+/** Max seconds a removed agent may take to walk out before it simply fades away. */
 const LEAVE_TIMEOUT = 20;
 const INITIAL_SNAP_WINDOW = 1.5;
 const GHOST_OPACITY = 0.45;
@@ -47,26 +76,39 @@ export class AgentSim<T extends CrowdAgent = CrowdAgent> {
   state: AgentState;
   deskIndex: number;
   readonly rng: () => number;
+  /** Stable per-agent random in [0,1) for animation offsets. */
   readonly seed: number;
+
+  // Public pose data consumed by the renderer ---------------------------------
   x = DOOR.outside.x;
   z = DOOR.outside.z;
   yaw = Math.PI / 2;
   speed = 0;
+  /** 0 standing .. 1 seated. */
   sit = 0;
+  /** Hip height when seated (seat surface height). */
   seatY = 0.47;
+  /** Walk cycle amplitude 0..1 (smoothed). */
   walk = 0;
   walkPhase = 0;
   activity: Activity = 'idle';
+  /** Seconds (sim time) since the current activity started. */
   activityTime = 0;
   fade = 0;
   fadeTarget = 1;
   grey = 0;
+  /** Spawn scale-in 0..1. */
   appear = 0;
   phase: Phase = 'entering';
   leaving = false;
+  /** Seconds spent leaving; a safety net so a blocked exit never leaves a ghost behind. */
   leaveTime = 0;
+  /** Celebration seconds left (state 'done'). */
   celebrateLeft = 0;
+  /** Increments every time a celebration starts (renderer triggers confetti on change). */
   celebrateCount = 0;
+
+  // Internals -------------------------------------------------------------------
   spot: Spot | null = null;
   pending: Spot | null = null;
   path: Vec2[] = [];
@@ -76,7 +118,9 @@ export class AgentSim<T extends CrowdAgent = CrowdAgent> {
   homeRes: string | null = null;
   lastPoi: string | null = null;
   stuckTime = 0;
+  /** Set when separation pushed the sim; walking re-validates its line of sight. */
   nudged = false;
+  /** Seconds to wait outside the door before walking in (staggered arrivals). */
   spawnDelay = 0;
   riseFrom: Vec2 = { x: 0, z: 0 };
   riseTo: Vec2 = { x: 0, z: 0 };
@@ -92,47 +136,80 @@ export class AgentSim<T extends CrowdAgent = CrowdAgent> {
     this.seed = (h % 10007) / 10007;
   }
 
+  /** Desk index the character is currently seated at (for monitor screens), or -1. */
   get seatedDesk(): number {
     if (this.phase !== 'idle' || !this.spot) return -1;
     if (this.spot.id.startsWith('desk:') && this.spot.id.endsWith(':seat')) return this.deskIndex;
     return -1;
   }
 
+  /** True while standing at its spot (not walking). */
   get settled(): boolean {
     return this.phase === 'idle';
   }
 }
 
 export interface CrowdUpdateOptions {
+  /** settings.animations && !prefers-reduced-motion */
   animate: boolean;
+  /** settings.animationSpeed (0.5 .. 2) */
   speed: number;
 }
 
 export class Crowd<T extends CrowdAgent = CrowdAgent> {
   private sims = new Map<string, AgentSim<T>>();
+  /** Cached array view of sims (avoids per-frame allocations). */
   private arr: AgentSim<T>[] = [];
   private reservations = new Map<string, string>();
+  /** Simulation clock in seconds (scaled by animation speed). */
   time = 0;
   private animate = true;
   private nextSpawnAt = 0;
+  /** Bumped when the set of sims changes (added / gone) so React can re-render the list. */
   version = 0;
   onListChange: (() => void) | null = null;
 
   constructor(private readonly grid: NavGrid) {}
 
-  get size(): number { return this.sims.size; }
-  get(key: string): AgentSim<T> | undefined { return this.sims.get(key); }
-  list(): readonly AgentSim<T>[] { return this.arr; }
-  forEach(fn: (s: AgentSim<T>) => void): void { this.sims.forEach(fn); }
+  get size(): number {
+    return this.sims.size;
+  }
 
+  get(key: string): AgentSim<T> | undefined {
+    return this.sims.get(key);
+  }
+
+  /** Current sims (cached array, do not mutate). */
+  list(): readonly AgentSim<T>[] {
+    return this.arr;
+  }
+
+  forEach(fn: (s: AgentSim<T>) => void): void {
+    this.sims.forEach(fn);
+  }
+
+  /** Sim seated at / owning a desk (not leaving), for monitor screens. */
   deskOwner(index: number): AgentSim<T> | undefined {
-    for (const s of this.arr) if (!s.leaving && s.deskIndex === index) return s;
+    const arr = this.arr;
+    for (let i = 0; i < arr.length; i++) {
+      const s = arr[i];
+      if (!s.leaving && s.deskIndex === index) return s;
+    }
     return undefined;
   }
 
-  isReserved(res: string): boolean { return this.reservations.has(res); }
-  reservedBy(res: string): string | undefined { return this.reservations.get(res); }
+  isReserved(res: string): boolean {
+    return this.reservations.has(res);
+  }
 
+  reservedBy(res: string): string | undefined {
+    return this.reservations.get(res);
+  }
+
+  /**
+   * Reconcile with the current list of visible agents. Agents missing from the list start
+   * walking out of the door (use drop() for instant removal, e.g. filtered out).
+   */
   sync(agents: T[]): void {
     let changed = false;
     const seen = new Set<string>();
@@ -148,6 +225,7 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
       }
       s.data = a;
       if (s.leaving) {
+        // came back before finishing the exit walk
         s.leaving = false;
         s.state = a.state;
         s.deskIndex = a.deskIndex;
@@ -159,7 +237,9 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
         const prev = s.state;
         s.state = a.state;
         s.deskIndex = a.deskIndex;
-        if (a.state === 'done' && prev !== 'done') s.celebrateLeft = CELEBRATE_SECONDS;
+        if (a.state === 'done' && prev !== 'done') {
+          s.celebrateLeft = CELEBRATE_SECONDS;
+        }
         this.onAgentChanged(s);
       }
     }
@@ -169,6 +249,7 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
     if (changed) this.bump();
   }
 
+  /** Remove a sim immediately (no exit walk). */
   drop(key: string): void {
     const s = this.sims.get(key);
     if (!s) return;
@@ -205,6 +286,8 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
     }
   }
 
+  /* ------------------------------- lifecycle ------------------------------- */
+
   private bump(): void {
     this.arr = [...this.sims.values()];
     this.version++;
@@ -214,6 +297,7 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
   private spawn(s: AgentSim<T>): void {
     const snap = !this.animate || this.time < INITIAL_SNAP_WINDOW;
     if (snap) {
+      // Already in the office when the page opened: appear directly at the target spot.
       const spot = this.desiredSpot(s);
       this.placeAt(s, spot);
       s.appear = 0;
@@ -221,6 +305,7 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
       return;
     }
     s.phase = 'entering';
+    // Stagger arrivals so a burst of new agents walks in as a little queue.
     const at = Math.max(this.time, this.nextSpawnAt);
     s.spawnDelay = at - this.time;
     this.nextSpawnAt = at + 0.8;
@@ -236,15 +321,21 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
     s.leaveTime = 0;
     this.releaseHome(s);
     const door: Spot = { id: 'door', x: DOOR.spawn.x, z: DOOR.spawn.z, yaw: -Math.PI / 2, seat: null, activity: 'idle', res: null };
-    if (!this.animate) { s.phase = 'gone'; return; }
+    if (!this.animate) {
+      s.phase = 'gone';
+      return;
+    }
     this.setGoal(s, door);
   }
 
   private onAgentChanged(s: AgentSim<T>): void {
     if (s.leaving) return;
     if (s.deskIndex >= 0 || s.state === 'disconnected') this.releaseHome(s);
-    this.setGoal(s, this.desiredSpot(s));
+    const spot = this.desiredSpot(s);
+    this.setGoal(s, spot);
   }
+
+  /* ------------------------------ goal choice ------------------------------ */
 
   private home(s: AgentSim<T>): { seat: Spot; side: Spot; desk: boolean } {
     if (s.deskIndex >= 0 && s.deskIndex < DESKS.length) {
@@ -254,13 +345,17 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
         desk: true,
         seat: {
           id: `desk:${d.index}:seat`,
-          x: d.seat.x, z: d.seat.z, yaw: d.yaw,
+          x: d.seat.x,
+          z: d.seat.z,
+          yaw: d.yaw,
           seat: { x: d.seat.x + f.x * 0.05, z: d.seat.z + f.z * 0.05, y: 0.47 },
-          activity: 'type', res: null,
+          activity: 'type',
+          res: null,
         },
         side: { id: `desk:${d.index}:side`, x: d.side.x, z: d.side.z, yaw: d.sideYaw, seat: null, activity: 'idle', res: null },
       };
     }
+    // No desk: reserve an overflow seat (meeting room), else any free seat, else a loiter spot.
     let poi = s.homeRes ? POIS.find((p) => `poi:${p.id}` === s.homeRes) : undefined;
     if (!poi) {
       poi =
@@ -272,7 +367,7 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
       this.reservations.set(s.homeRes, s.key);
     }
     const seat = this.poiSpot(poi, 'laptop');
-    seat.res = null;
+    seat.res = null; // held through homeRes
     const back = yawDir(poi.yaw);
     let side: Spot = { ...seat, id: `${seat.id}:side`, seat: null };
     if (poi.seat) {
@@ -286,7 +381,9 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
   private poiSpot(p: Poi, activity?: Activity): Spot {
     return {
       id: `poi:${p.id}`,
-      x: p.approach.x, z: p.approach.z, yaw: p.yaw,
+      x: p.approach.x,
+      z: p.approach.z,
+      yaw: p.yaw,
       seat: p.seat ? { ...p.seat } : null,
       activity: activity ?? poiActivity(p.activity),
       res: `poi:${p.id}`,
@@ -294,6 +391,7 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
     };
   }
 
+  /** O Alfredo (Manager) fica sempre na sala de reuniões. */
   private isManager(s: AgentSim<T>): boolean {
     const name = 'name' in s.data && typeof (s.data as { name?: unknown }).name === 'string' ? (s.data as { name: string }).name : '';
     return /alfredo/i.test(s.key) || /alfredo/i.test(name);
@@ -310,14 +408,21 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
     return this.poiSpot(poi, activity);
   }
 
+  /** Quem termina uma tarefa vai à mesa da sala de reuniões apresentar o relatório ao Alfredo. */
   private reportToManagerSpot(s: AgentSim<T>): Spot {
     const table = PLACES.meetingTable;
-    const x = table.x + 1.1;
-    const z = table.z + 0.15;
+    // De pé junto à ponta da mesa (nunca em cima dela), escalonado por agente para não se sobreporem.
+    const slot = (hashString(s.key) % 3) - 1;
+    const want = { x: table.x + table.w / 2 + 0.9, z: table.z + slot * 0.8 };
+    const free = this.grid.nearestFree(want.x, want.z) ?? want;
+    const x = free.x;
+    const z = free.z;
     const yaw = Math.atan2(table.x - x, table.z - z);
     return {
       id: `report:${s.key}`,
-      x, z, yaw,
+      x,
+      z,
+      yaw,
       seat: null,
       activity: s.celebrateLeft > 0.4 ? 'celebrate' : 'idle',
       res: null,
@@ -332,11 +437,16 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
     if (s.state === 'done') return this.reportToManagerSpot(s);
     const h = this.home(s);
     switch (s.state) {
-      case 'working': return { ...h.seat, activity: h.desk ? 'type' : 'laptop' };
-      case 'error': return { ...h.seat, activity: 'slump' };
-      case 'waiting': return { ...h.side, activity: 'tap' };
-      case 'unknown': return { ...h.side, activity: 'puzzled' };
-      default: return h.side;
+      case 'working':
+        return { ...h.seat, activity: h.desk ? 'type' : 'laptop' };
+      case 'error':
+        return { ...h.seat, activity: 'slump' };
+      case 'waiting':
+        return { ...h.side, activity: 'tap' };
+      case 'unknown':
+        return { ...h.side, activity: 'puzzled' };
+      default:
+        return { ...h.side, activity: 'idle' };
     }
   }
 
@@ -350,6 +460,7 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
         return { id: res, x: e.x, z: e.z, yaw, seat: null, activity: 'idle', res };
       }
     }
+    // All exit spots taken: stand somewhere free near the door.
     const ang = s.rng() * Math.PI * 2;
     const p = this.grid.nearestFree(-10.5 + Math.cos(ang) * 1.2, -1.6 + Math.sin(ang) * 1.6) ?? DOOR.spawn;
     return { id: `exit:extra:${s.key}`, x: p.x, z: p.z, yaw, seat: null, activity: 'idle', res: null };
@@ -374,43 +485,71 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
     return this.poiSpot(poi);
   }
 
-  private reserve(res: string | null, key: string): void { if (res) this.reservations.set(res, key); }
+  /* ------------------------------ reservations ----------------------------- */
+
+  private reserve(res: string | null, key: string): void {
+    if (res) this.reservations.set(res, key);
+  }
+
   private release(res: string | null | undefined, key: string): void {
     if (res && this.reservations.get(res) === key) this.reservations.delete(res);
   }
+
   private releaseHome(s: AgentSim<T>): void {
-    if (s.homeRes) { this.release(s.homeRes, s.key); s.homeRes = null; }
+    if (s.homeRes) {
+      this.release(s.homeRes, s.key);
+      s.homeRes = null;
+    }
   }
+
   private releaseAll(s: AgentSim<T>): void {
     for (const [res, key] of [...this.reservations]) if (key === s.key) this.reservations.delete(res);
     s.homeRes = null;
   }
 
+  /* ------------------------------- movement -------------------------------- */
+
   private setGoal(s: AgentSim<T>, spot: Spot): void {
     const cur = s.pending ?? s.spot;
     if (cur && cur.id === spot.id) {
-      if (s.pending) s.pending = spot; else s.spot = spot;
+      // Same physical place: only the activity changes.
+      if (s.pending) s.pending = spot;
+      else s.spot = spot;
       if (s.phase === 'idle' || s.phase === 'settling') this.setActivity(s, spot.activity);
       if (spot.dwell && spot.res) s.dwellLeft = randRange(s.rng, spot.dwell[0], spot.dwell[1]);
       return;
     }
+    // release previous reservations (pending or current)
     if (s.pending && s.pending.res !== spot.res) this.release(s.pending.res, s.key);
     if (s.spot && s.spot.res !== spot.res) this.release(s.spot.res, s.key);
     this.reserve(spot.res, s.key);
     if (s.spot?.res?.startsWith('poi:')) s.lastPoi = s.spot.res.slice(4);
-    if (!this.animate) { this.placeAt(s, spot); return; }
-    if (s.phase === 'entering' || s.phase === 'rising') { s.pending = spot; return; }
-    if ((s.phase === 'idle' || s.phase === 'settling') && s.sit > 0.02 && s.spot) {
-      s.phase = 'rising'; s.phaseTime = 0; s.pending = spot;
-      s.riseFrom = { x: s.x, z: s.z }; s.riseTo = { x: s.spot.x, z: s.spot.z };
+
+    if (!this.animate) {
+      this.placeAt(s, spot);
       return;
     }
-    s.pending = null; s.spot = spot; this.plan(s);
+    if (s.phase === 'entering' || s.phase === 'rising') {
+      s.pending = spot;
+      return;
+    }
+    if ((s.phase === 'idle' || s.phase === 'settling') && s.sit > 0.02 && s.spot) {
+      s.phase = 'rising';
+      s.phaseTime = 0;
+      s.pending = spot;
+      s.riseFrom = { x: s.x, z: s.z };
+      s.riseTo = { x: s.spot.x, z: s.spot.z };
+      return;
+    }
+    s.pending = null;
+    s.spot = spot;
+    this.plan(s);
   }
 
   private setActivity(s: AgentSim<T>, a: Activity): void {
     if (s.activity === a) return;
-    s.activity = a; s.activityTime = 0;
+    s.activity = a;
+    s.activityTime = 0;
     if (a === 'celebrate') s.celebrateCount++;
   }
 
@@ -418,25 +557,54 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
     const spot = s.spot!;
     const res = findPath(this.grid, { x: s.x, z: s.z }, { x: spot.x, z: spot.z });
     s.stuckTime = 0;
-    if (!res) { this.placeAt(s, spot); return; }
-    s.path = res.points; s.pathIdx = 0; s.phase = 'walking'; s.phaseTime = 0;
+    if (!res) {
+      this.placeAt(s, spot);
+      return;
+    }
+    s.path = res.points;
+    s.pathIdx = 0;
+    s.phase = 'walking';
+    s.phaseTime = 0;
   }
 
+  /** Snap a sim to a spot, fully settled. */
   private placeAt(s: AgentSim<T>, spot: Spot): void {
-    s.pending = null; s.spot = spot; this.reserve(spot.res, s.key);
-    if (spot.seat) { s.x = spot.seat.x; s.z = spot.seat.z; s.sit = 1; s.seatY = spot.seat.y; }
-    else { s.x = spot.x; s.z = spot.z; s.sit = 0; }
-    s.yaw = spot.yaw; s.speed = 0; s.walk = 0; s.path = []; s.phase = 'idle'; s.phaseTime = 0;
+    s.pending = null;
+    s.spot = spot;
+    this.reserve(spot.res, s.key);
+    if (spot.seat) {
+      s.x = spot.seat.x;
+      s.z = spot.seat.z;
+      s.sit = 1;
+      s.seatY = spot.seat.y;
+    } else {
+      s.x = spot.x;
+      s.z = spot.z;
+      s.sit = 0;
+    }
+    s.yaw = spot.yaw;
+    s.speed = 0;
+    s.walk = 0;
+    s.path = [];
+    s.phase = 'idle';
+    s.phaseTime = 0;
     this.setActivity(s, spot.activity);
     if (spot.dwell) s.dwellLeft = randRange(s.rng, spot.dwell[0], spot.dwell[1]);
     s.fadeTarget = s.state === 'disconnected' ? GHOST_OPACITY : 1;
   }
 
+  /** Non-animated mode: everything snaps; no wandering. */
   private snapStep(s: AgentSim<T>, dt: number): void {
     s.activityTime += dt;
     s.fadeTarget = s.leaving ? 0 : s.state === 'disconnected' ? GHOST_OPACITY : 1;
-    s.fade = s.fadeTarget; s.grey = s.state === 'disconnected' || s.leaving ? 1 : 0; s.appear = 1; s.walk = 0;
-    if (s.leaving) { s.phase = 'gone'; return; }
+    s.fade = s.fadeTarget;
+    s.grey = s.state === 'disconnected' || s.leaving ? 1 : 0;
+    s.appear = 1;
+    s.walk = 0;
+    if (s.leaving) {
+      s.phase = 'gone';
+      return;
+    }
     const target = s.pending ?? s.spot;
     if (s.phase !== 'idle' && target) this.placeAt(s, target);
     if (s.state === 'done' && s.activity === 'celebrate') {
@@ -446,115 +614,253 @@ export class Crowd<T extends CrowdAgent = CrowdAgent> {
   }
 
   private step(s: AgentSim<T>, dt: number): void {
-    s.phaseTime += dt; s.activityTime += dt;
+    s.phaseTime += dt;
+    s.activityTime += dt;
+
+    // Fades / greying
     const ghost = s.state === 'disconnected' || s.leaving;
     s.fadeTarget = s.phase === 'exiting' ? 0 : ghost && s.phase === 'idle' ? GHOST_OPACITY : 1;
     s.fade = approach(s.fade, s.fadeTarget, dt * 1.6);
     s.grey = approach(s.grey, ghost ? 1 : 0, dt * 1.2);
     s.appear = approach(s.appear, 1, dt * 1.8);
+
+    let moving = false;
     if (s.leaving && s.phase !== 'exiting' && s.phase !== 'gone') {
       s.leaveTime += dt;
       const nearDoor = Math.hypot(DOOR.spawn.x - s.x, DOOR.spawn.z - s.z) < 0.8;
-      if (nearDoor || s.leaveTime > LEAVE_TIMEOUT) { s.sit = 0; s.phase = 'exiting'; s.phaseTime = 0; }
-    }
-    if (s.phase === 'entering') {
-      if (s.spawnDelay > 0) { s.spawnDelay -= dt; return; }
-      s.phase = 'walking'; s.phaseTime = 0;
-      if (s.pending) { s.spot = s.pending; s.pending = null; this.plan(s); }
-    } else if (s.phase === 'rising') {
-      const t = Math.min(1, s.phaseTime / SIT_TIME);
-      s.sit = 1 - t;
-      s.x = s.riseFrom.x + (s.riseTo.x - s.riseFrom.x) * t;
-      s.z = s.riseFrom.z + (s.riseTo.z - s.riseFrom.z) * t;
-      if (t >= 1) {
+      if (nearDoor || s.leaveTime > LEAVE_TIMEOUT) {
         s.sit = 0;
-        if (s.pending) { s.spot = s.pending; s.pending = null; this.plan(s); }
-        else { s.phase = 'idle'; }
+        s.phase = 'exiting';
+        s.phaseTime = 0;
       }
-    } else if (s.phase === 'walking') {
-      this.walkAlong(s, dt);
-    } else if (s.phase === 'settling') {
-      const t = Math.min(1, s.phaseTime / SIT_TIME);
-      s.sit = t;
-      if (s.spot?.seat) {
-        s.x = s.settleFrom.x + (s.spot.seat.x - s.settleFrom.x) * t;
-        s.z = s.settleFrom.z + (s.spot.seat.z - s.settleFrom.z) * t;
-        s.seatY = s.spot.seat.y;
-      }
-      if (t >= 1) { s.phase = 'idle'; s.sit = s.spot?.seat ? 1 : 0; this.setActivity(s, s.spot?.activity ?? 'idle'); }
-    } else if (s.phase === 'idle') {
-      if (s.state === 'done' && s.celebrateLeft > 0) {
-        s.celebrateLeft -= dt;
-        if (s.celebrateLeft <= 0) this.setGoal(s, this.desiredSpot(s));
-      } else if (s.state === 'available' && s.dwellLeft > 0) {
-        s.dwellLeft -= dt;
-        if (s.dwellLeft <= 0) this.setGoal(s, this.desiredSpot(s));
-      }
-    } else if (s.phase === 'exiting') {
-      s.fadeTarget = 0;
-      if (s.fade < 0.05) s.phase = 'gone';
     }
+    switch (s.phase) {
+      case 'entering': {
+        if (s.spawnDelay > 0) {
+          s.spawnDelay -= dt;
+          s.fade = 0;
+          s.appear = 0;
+          break;
+        }
+        moving = this.moveTowards(s, DOOR.spawn.x, DOOR.spawn.z, dt, false);
+        if (!moving) {
+          s.phase = 'walking';
+          const next = s.pending ?? this.desiredSpot(s);
+          s.pending = null;
+          s.spot = next;
+          this.reserve(next.res, s.key);
+          this.plan(s);
+        }
+        break;
+      }
+      case 'rising': {
+        const t = clamp(s.phaseTime / SIT_TIME, 0, 1);
+        s.sit = 1 - t;
+        s.x = s.riseFrom.x + (s.riseTo.x - s.riseFrom.x) * t;
+        s.z = s.riseFrom.z + (s.riseTo.z - s.riseFrom.z) * t;
+        if (t >= 1) {
+          s.sit = 0;
+          const next = s.pending;
+          s.pending = null;
+          if (next) {
+            s.spot = next;
+            this.plan(s);
+          } else {
+            s.phase = 'idle';
+          }
+        }
+        break;
+      }
+      case 'walking': {
+        const target = s.path[s.pathIdx];
+        if (!target) {
+          this.arrive(s);
+          break;
+        }
+        if (s.nudged) {
+          s.nudged = false;
+          if (!this.grid.lineOfSight(s.x, s.z, target.x, target.z)) {
+            this.plan(s);
+            break;
+          }
+        }
+        const last = s.pathIdx >= s.path.length - 1;
+        moving = this.moveTowards(s, target.x, target.z, dt, last);
+        // Switch to the next waypoint slightly early (rounder turns) only when the shortcut is clear.
+        const next = last ? null : s.path[s.pathIdx + 1];
+        const early = next !== null && Math.hypot(target.x - s.x, target.z - s.z) < 0.12 && this.grid.lineOfSight(s.x, s.z, next.x, next.z);
+        if (!moving || early) {
+          if (last) this.arrive(s);
+          else s.pathIdx++;
+        }
+        // Stuck detection (e.g. blocked by another character): re-plan.
+        if (s.speed < 0.15) s.stuckTime += dt;
+        else s.stuckTime = 0;
+        if (s.stuckTime > 2.5 && s.spot) this.plan(s);
+        break;
+      }
+      case 'settling': {
+        const spot = s.spot!;
+        const t = clamp(s.phaseTime / SIT_TIME, 0, 1);
+        s.yaw += clamp(angleDelta(s.yaw, spot.yaw), -TURN_RATE * 0.7 * dt, TURN_RATE * 0.7 * dt);
+        if (spot.seat) {
+          s.seatY = spot.seat.y;
+          s.sit = t;
+          s.x = s.settleFrom.x + (spot.seat.x - s.settleFrom.x) * t;
+          s.z = s.settleFrom.z + (spot.seat.z - s.settleFrom.z) * t;
+        }
+        if (t >= 1 && Math.abs(angleDelta(s.yaw, spot.yaw)) < 0.03) {
+          s.yaw = spot.yaw;
+          s.phase = 'idle';
+          s.phaseTime = 0;
+          this.setActivity(s, spot.activity);
+          if (spot.dwell) s.dwellLeft = randRange(s.rng, spot.dwell[0], spot.dwell[1]);
+          // A celebration that was queued while walking restarts its timer on arrival.
+          if (spot.activity === 'celebrate' && s.celebrateLeft <= 0) s.celebrateLeft = CELEBRATE_SECONDS;
+        }
+        break;
+      }
+      case 'idle': {
+        const spot = s.spot;
+        if (spot && !spot.seat) {
+          // drift back to the exact spot if separation nudged us
+          const dx = spot.x - s.x;
+          const dz = spot.z - s.z;
+          const d = Math.hypot(dx, dz);
+          if (d > 0.01) {
+            const k = Math.min(1, (dt * 0.8) / d);
+            s.x += dx * k;
+            s.z += dz * k;
+          }
+        }
+        if (s.state === 'available' && spot?.res?.startsWith('poi:')) {
+          s.dwellLeft -= dt;
+          if (s.dwellLeft <= 0) this.setGoal(s, this.wanderSpot(s));
+        } else if (s.state === 'available' && !spot?.res) {
+          // waiting for a POI to free up
+          s.dwellLeft -= dt;
+          if (s.dwellLeft <= 0) {
+            s.dwellLeft = 3;
+            const next = this.wanderSpot(s);
+            if (next.res) this.setGoal(s, next);
+          }
+        }
+        if (s.activity === 'celebrate') {
+          s.celebrateLeft -= dt;
+          if (s.celebrateLeft <= 0 && s.state === 'done') this.setGoal(s, this.desiredSpot(s));
+        }
+        break;
+      }
+      case 'exiting': {
+        moving = this.moveTowards(s, DOOR.outside.x, DOOR.outside.z, dt, false);
+        if (!moving || s.fade <= 0.001) s.phase = 'gone';
+        break;
+      }
+      case 'gone':
+        break;
+    }
+
+    // Walk cycle
+    const walkTarget = moving ? clamp(s.speed / WALK_SPEED, 0, 1) : 0;
+    s.walk = approach(s.walk, walkTarget, dt * 5);
+    s.walkPhase += dt * (s.speed * 7.2);
   }
 
-  private walkAlong(s: AgentSim<T>, dt: number): void {
-    if (!s.spot) return;
-    if (s.pathIdx >= s.path.length) {
-      if (s.spot.seat) {
-        s.phase = 'settling'; s.phaseTime = 0;
-        s.settleFrom = { x: s.x, z: s.z };
-      } else {
-        s.phase = 'idle'; s.speed = 0; s.walk = 0;
-        this.setActivity(s, s.spot.activity);
-        if (s.spot.dwell) s.dwellLeft = randRange(s.rng, s.spot.dwell[0], s.spot.dwell[1]);
-      }
+  private arrive(s: AgentSim<T>): void {
+    const spot = s.spot;
+    s.speed = 0;
+    if (!spot) {
+      s.phase = 'idle';
       return;
     }
-    const target = s.path[s.pathIdx];
-    const dx = target.x - s.x; const dz = target.z - s.z;
-    const dist = Math.hypot(dx, dz);
-    if (dist < 0.08) { s.pathIdx++; return; }
-    const desiredYaw = Math.atan2(dx, dz);
-    const turn = angleDelta(s.yaw, desiredYaw);
-    s.yaw += clamp(turn, -TURN_RATE * dt, TURN_RATE * dt);
-    s.speed = approach(s.speed, WALK_SPEED, ACCEL * dt);
-    const step = Math.min(dist, s.speed * dt);
-    s.x += Math.sin(s.yaw) * step;
-    s.z += Math.cos(s.yaw) * step;
-    s.walk = approach(s.walk, 1, dt * 4);
-    s.walkPhase += dt * s.speed * 3.2;
-    s.sit = approach(s.sit, 0, dt * 4);
+    if (s.leaving && spot.id === 'door') {
+      s.phase = 'exiting';
+      s.phaseTime = 0;
+      return;
+    }
+    s.phase = 'settling';
+    s.phaseTime = 0;
+    s.settleFrom = { x: s.x, z: s.z };
+    if (!spot.seat) {
+      s.x = spot.x;
+      s.z = spot.z;
+    }
   }
 
+  /**
+   * Accelerate towards a point and turn to face the movement direction.
+   * Returns false once the point is reached.
+   */
+  private moveTowards(s: AgentSim<T>, tx: number, tz: number, dt: number, arriveSlow: boolean): boolean {
+    const dx = tx - s.x;
+    const dz = tz - s.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.03) {
+      if (arriveSlow) {
+        s.x = tx;
+        s.z = tz;
+      }
+      return false;
+    }
+    const desiredYaw = Math.atan2(dx, dz);
+    const err = angleDelta(s.yaw, desiredYaw);
+    s.yaw += clamp(err, -TURN_RATE * dt, TURN_RATE * dt);
+    const align = Math.max(0.25, Math.cos(Math.min(Math.abs(err), Math.PI / 2)));
+    let maxV = WALK_SPEED * align;
+    if (arriveSlow) maxV = Math.min(maxV, Math.sqrt(2 * ACCEL * dist) + 0.05);
+    s.speed = s.speed < maxV ? Math.min(maxV, s.speed + ACCEL * dt) : Math.max(maxV, s.speed - ACCEL * 1.5 * dt);
+    const stepLen = Math.min(dist, s.speed * dt);
+    s.x += (dx / dist) * stepLen;
+    s.z += (dz / dist) * stepLen;
+    return true;
+  }
+
+  /** Keep walking characters from overlapping each other (seated ones are anchors). */
   private separate(dt: number): void {
     const arr = this.arr;
     for (let i = 0; i < arr.length; i++) {
+      const a = arr[i];
+      if (a.leaving || a.phase === 'exiting' || a.phase === 'entering' || a.phase === 'gone') continue;
       for (let j = i + 1; j < arr.length; j++) {
-        const a = arr[i]; const b = arr[j];
-        if (a.phase === 'gone' || b.phase === 'gone') continue;
-        if (a.sit > 0.5 || b.sit > 0.5) continue;
-        const dx = b.x - a.x; const dz = b.z - a.z;
-        const d = Math.hypot(dx, dz);
-        if (d < 1e-4 || d > SEPARATION) continue;
-        const push = ((SEPARATION - d) / SEPARATION) * 0.5 * dt;
-        const nx = dx / d; const nz = dz / d;
-        a.x -= nx * push; a.z -= nz * push;
-        b.x += nx * push; b.z += nz * push;
-        a.nudged = true; b.nudged = true;
+        const b = arr[j];
+        if (b.leaving || b.phase === 'exiting' || b.phase === 'entering' || b.phase === 'gone') continue;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= SEPARATION * SEPARATION || d2 < 1e-8) continue;
+        const d = Math.sqrt(d2);
+        const overlap = (SEPARATION - d) / SEPARATION;
+        const aMov = a.phase === 'walking';
+        const bMov = b.phase === 'walking';
+        if (!aMov && !bMov) continue;
+        const push = overlap * 1.6 * dt;
+        const nx = dx / d;
+        const nz = dz / d;
+        // Sidestep to the right of one's heading as well, so head-on walkers pass each other.
+        if (aMov) this.nudge(a, -nx * push + Math.cos(a.yaw) * push * 0.6, -nz * push - Math.sin(a.yaw) * push * 0.6, bMov ? 0.5 : 1);
+        if (bMov) this.nudge(b, nx * push + Math.cos(b.yaw) * push * 0.6, nz * push - Math.sin(b.yaw) * push * 0.6, aMov ? 0.5 : 1);
       }
+    }
+  }
+
+  private nudge(s: AgentSim<T>, dx: number, dz: number, k: number): void {
+    const nx = s.x + dx * k;
+    const nz = s.z + dz * k;
+    if (this.grid.isWalkable(nx, nz)) {
+      s.x = nx;
+      s.z = nz;
+      s.nudged = true;
     }
   }
 }
 
 function poiActivity(a: PoiActivity): Activity {
   switch (a) {
-    case 'relax': return 'relax';
-    case 'mug': return 'mug';
-    case 'drink': return 'drink';
-    case 'look': return 'look';
-    case 'read': return 'read';
-    case 'play': return 'play';
-    case 'laptop': return 'laptop';
-    case 'arcade': return 'type';
-    default: return 'idle';
+    case 'work':
+      return 'laptop';
+    case 'arcade':
+      return 'type';
+    default:
+      return a;
   }
 }

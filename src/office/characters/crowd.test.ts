@@ -77,17 +77,20 @@ describe('Crowd simulation', () => {
     expect(new Set(poiSpots).size).toBe(poiSpots.length);
   });
 
-  it('celebrates when done, then relaxes in the chair', () => {
+  it('reports to the manager at the meeting table when done, then wanders again', () => {
     const crowd = freshCrowd();
     crowd.sync([agent('a', 'working', 0)]);
     run(crowd, 40);
     crowd.sync([agent('a', 'done', 0)]);
-    run(crowd, 4);
+    run(crowd, 20);
     const s = crowd.get('a')!;
     expect(s.celebrateCount).toBe(1);
-    run(crowd, 15);
-    expect(s.activity).toBe('relax');
-    expect(s.sit).toBeCloseTo(1, 3);
+    expect(s.spot?.id).toBe('report:a');
+    expect(grid.isWalkable(s.x, s.z)).toBe(true);
+    // The engine moves done -> available after a while: the agent leaves the meeting room to rest.
+    crowd.sync([agent('a', 'available', 0)]);
+    run(crowd, 30);
+    expect(crowd.get('a')!.spot?.id).not.toBe('report:a');
   });
 
   it('sends disconnected agents to the exit area as grey ghosts, and removed agents out of the door', () => {
