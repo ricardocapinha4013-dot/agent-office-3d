@@ -112,7 +112,7 @@ export class DbSource {
       }
       const task = r.current_task ?? null;
       const changed = !prev || prev.state !== r.state || prev.task !== task;
-      if (changed) {
+      if (changed && (!prev || prev.state !== r.state || prev.task !== task)) {
         switch (r.state) {
           case 'working':
             if (task && (!prev || prev.task !== task)) emit('task.created', { detail: task } as Partial<NormalizedEvent>);

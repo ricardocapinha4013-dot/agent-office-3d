@@ -1,20 +1,19 @@
 /**
  * Connects the global store to a data source:
- *  - 'live' with Supabase configured: polls the agents table (see dbsource.ts)
- *  - 'live' without Supabase: WebSocket to the local Agent Office service (see live.ts)
+ *  - 'live': WebSocket to the local Agent Office service (see live.ts)
  *  - 'demo': in-browser simulator (see demo.ts). Never touches the network.
  * Switching mode clears all agents/activity first so the two never mix.
  */
 import { useEffect } from 'react';
 import { useOfficeStore, type DataMode } from '../state/store.ts';
 import { DemoSimulator } from './demo.ts';
-import { DbSource } from './dbsource.ts';
 import { LiveConnection, liveSocketUrl, setActiveConnection } from './live.ts';
-
-export { liveControls } from './live.ts';
+import { DbSource } from './dbsource.ts';
 
 const DB_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const DB_KEY = import.meta.env.VITE_SUPABASE_KEY as string | undefined;
+
+export { liveControls } from './live.ts';
 
 export function useDataSource(mode: DataMode): void {
   useEffect(() => {
