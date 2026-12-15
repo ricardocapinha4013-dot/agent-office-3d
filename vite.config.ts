@@ -13,7 +13,8 @@ export function servicePortForDev(): number {
 
 export default defineConfig(({ command, mode }) => {
   const isVercel = process.env.VERCEL === '1' || mode === 'vercel';
-  const isPages = mode === 'pages' || isVercel;
+  // A Vercel não é um build de GitHub Pages: tem de poder usar o modo ao vivo (base de dados).
+  const isPages = mode === 'pages' && !isVercel;
   const servicePort = command === 'serve' && !isPages ? servicePortForDev() : DEFAULT_PORT;
   return {
     base: mode === 'pages' && !isVercel ? '/agent-office-3d/' : '/',
