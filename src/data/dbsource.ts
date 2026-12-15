@@ -13,6 +13,7 @@ export interface DbSourceOptions {
   key: string;
   sink: DemoSink;
   pollMs?: number;
+  firstPollDelayMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -33,6 +34,7 @@ export class DbSource {
   private unsubscribe: (() => void) | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private startTimer: ReturnType<typeof setTimeout> | null = null;
   private busy = false;
   private lastError: string | null = null;
 
@@ -55,15 +57,23 @@ export class DbSource {
   start(): void {
     if (this.tickTimer) return;
     this.tickTimer = setInterval(() => this.engine.tick(Date.now()), 1000);
-    void this.poll();
-    this.pollTimer = setInterval(() => void this.poll(), this.opts.pollMs ?? 3000);
+    // A primeira leitura espera o escritório estabilizar. Se os agentes chegarem logo ao
+    // abrir a página, o 3D trata-os como "já estavam lá" e põe-nos sentados. Depois disso,
+    // chegam a andar pela porta.
+    this.startTimer = setTimeout(() => {
+      this.startTimer = null;
+      void this.poll();
+      this.pollTimer = setInterval(() => void this.poll(), this.opts.pollMs ?? 3000);
+    }, this.opts.firstPollDelayMs ?? 2500);
   }
 
   dispose(): void {
     if (this.tickTimer) clearInterval(this.tickTimer);
     if (this.pollTimer) clearInterval(this.pollTimer);
+    if (this.startTimer) clearTimeout(this.startTimer);
     this.tickTimer = null;
     this.pollTimer = null;
+    this.startTimer = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
   }
