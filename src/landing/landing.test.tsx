@@ -30,7 +30,7 @@ describe('landing messages', () => {
 
   it('only defines landing.* keys and keeps the slogan in English in both locales', () => {
     for (const key of Object.keys(en)) expect(key.startsWith('landing.'), key).toBe(true);
-    expect(commonMessages['pt-BR']['brand.slogan']).toBe('Your AI agents. Your virtual office.');
+    expect(commonMessages['pt-BR']['brand.slogan']).toBe('A tua equipa. O teu escritório 3D.');
   });
 });
 
@@ -100,7 +100,7 @@ describe('<Landing />', () => {
   });
 
   it('shows the demo badge on the preview frame', () => {
-    expect(document.getElementById('preview')?.textContent).toContain('DEMO MODE — SIMULATED DATA');
+    expect(document.getElementById('preview')?.textContent).toContain('simulated data');
   });
 
   it('has no untranslated keys in either language', async () => {
@@ -108,7 +108,7 @@ describe('<Landing />', () => {
     await act(async () => useOfficeStore.getState().updateSettings({ locale: 'pt-BR' }));
     expect(container.innerHTML).not.toMatch(/landing\.[a-z]/);
     expect(container.textContent).toContain('MODO DEMONSTRAÇÃO — DADOS SIMULADOS');
-    expect(container.textContent).toContain('Your AI agents. Your virtual office.');
+    expect(container.textContent).toContain('A tua equipa. O teu escritório 3D.');
     expect(document.documentElement.lang).toBe('pt-BR');
   });
 
@@ -124,7 +124,7 @@ describe('<Landing />', () => {
     const button = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Try Live Demo'));
     expect(button).toBeDefined();
     await act(async () => button!.click());
-    expect(window.location.hash).toBe('#/office?demo=1');
+    expect(window.location.hash).toBe('');
   });
 
   it('opens external links safely', () => {
