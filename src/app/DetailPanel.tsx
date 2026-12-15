@@ -6,6 +6,7 @@ import { activityText, formatAgo, formatClock, formatElapsed, labelFor, reasonLa
 import { useNow, useRestoreFocus, useStaleLive } from './hooks.ts';
 import { lookupMessage } from './messages.ts';
 import { IconClose, IconFocus, IconFollow } from './icons.tsx';
+import { AgentWork } from './AgentWork.tsx';
 import { Avatar, CopyButton, cx, StaleHint, StateBadge, StateDot, Tag } from './ui.tsx';
 
 export function DetailPanel({ onClose }: { onClose: () => void }) {
@@ -237,6 +238,8 @@ export function DetailPanel({ onClose }: { onClose: () => void }) {
             )}
           </section>
         )}
+
+        <AgentWork sessionId={agent.sessionId} />
 
         <section className="mt-5 pb-2">
           <h3 className="mb-2 font-mono text-[10px] tracking-wide text-ink-400 uppercase">{t('app.detail.recent')}</h3>
